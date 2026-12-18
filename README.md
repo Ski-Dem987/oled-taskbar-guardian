@@ -40,7 +40,7 @@ No software can promise no burn-in ever. This removes the sharp static-image mec
 
 - Windows 11 with the stock taskbar, auto-hide **off**.
 - PowerShell 7.7.1 or above (`pwsh`). Windows PowerShell 5.1 is not supported.
-- Pairs well with TranslucentTB set to clear, dark mode, moderate SDR brightness, a short screen-off timeout, and your monitor's standby pixel refresh left enabled.
+- Pairs well with [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) set to clear, dark mode, moderate SDR brightness, a short screen-off timeout, and your monitor's standby pixel refresh left enabled.
 - Do not run RoundedTB or other taskbar resizers alongside it.
 
 ## Quick start
@@ -92,7 +92,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -TravelP
 
 ## Notes and limitations
 
-- The taskbar background itself does not move, only the content on it. A clear taskbar over an animated wallpaper, for example with TranslucentTB and Wallpaper Engine, keeps those background pixels changing too.
+- The taskbar background itself does not move, only the content on it. A clear taskbar over an animated wallpaper, for example with [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) and Wallpaper Engine, keeps those background pixels changing too.
 - Wider elements such as the clock text block span more than the travel range, so some columns under them always have some content. The bright pixels still move as digits change and drift.
 - If anything ever looks wrong, `-Restore` or restarting Explorer returns the stock taskbar. No system files are changed.
 
