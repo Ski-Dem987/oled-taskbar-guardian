@@ -99,3 +99,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -TravelP
 ## License
 
 MIT. Free to use, share, and improve. If it saves your panel, pass it on to another OLED owner.
+
+## Support
+
+OLED Taskbar Guardian is free, and always will be. If it saves your panel and you want to buy me a coffee, you can do that here: [paypal.me/SkiDemLabs](https://www.paypal.me/SkiDemLabs). No pressure, and a star on the repository helps other OLED owners find it just as much.
