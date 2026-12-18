@@ -4,23 +4,21 @@ Keep your Windows 11 taskbar visible on an OLED monitor, without burning it in.
 
 ## Why I built this
 
-Ok so every OLED guide says auto-hide the taskbar or ur gonna burn it in. I tried auto-hide, I hate it lol. I wanna glance down and see my clock and icons, not go fishing with the mouse every time.
+Ok so every OLED guide says auto hide the taskbar or ur gonna burn it in. I tried auto hide, I hate it lol. I wanna glance down and see my clock and icons, not go fishing with the mouse every time.
 
-So I built this. One PowerShell script that slides the taskbar content left and right inside the normal bar, snaps back to center when u hover, and blacks the bar out when u walk away. Not gonna promise zero burn in, anyone who promises that is lying. It just stops the exact same sharp image sitting on the same pixels all day.
+So I built this. One PowerShell script that slides the taskbar content, weather, Start, icons, tray, clock, left and right inside the normal bar, snaps back to center when u hover, and blacks the bar out when u walk away. Not gonna promise zero burn in, anyone who promises that is lying. It just stops the exact same sharp image sitting on the same pixels all day.
 
 The rest of this readme is the nerdy stuff, how it works, the math, the options. If u just wanna try it, scroll to Quick start.
 
-The standard advice for OLED owners is to auto-hide the taskbar and suffer. OLED Taskbar Guardian takes a different approach: it slowly drifts the taskbar *content* (weather widget, Start button, icons, system tray, and clock) left and right inside the stock, full-width taskbar, so no icon sits on the same pixels all day. Hover over the taskbar and the content instantly centers itself, so nothing is ever clipped while you are actually looking at it. Walk away, and after 5 minutes idle a black band covers the bar to rest those pixels completely.
-
 ## How it works
 
-On current Windows 11 builds, Explorer actively defends the taskbar window's position. Moving the top-level `Shell_TrayWnd` window does not work; it snaps back instantly. Tools built on that approach cannot work on these builds.
+Nerdy bit. U cant just move the taskbar window, Windows snaps it right back instantly. Trust me, I tried, Explorer defends that window hard on current Windows 11 builds. Tools built on moving the top level `Shell_TrayWnd` window just dont work anymore.
 
-The live renderer is a child window, `Windows.UI.Composition.DesktopWindowContentBridge`. Moving *that* child shifts the entire visible taskbar as one piece, and it stays put. This was verified geometrically and visually on Windows 11 26H2 (build 26300). The Guardian drifts only that child, inside the stock taskbar. The parent bar never moves, nothing resizes, and the work area is untouched.
+The actual visible bar is rendered by a child window inside it, `Windows.UI.Composition.DesktopWindowContentBridge`. Move that child and the whole taskbar content shifts as one piece, and it stays put. Verified on my rig, Windows 11 26H2 build 26300, geometrically and visually. So the Guardian only drifts that child, inside the stock bar. Parent bar never moves, nothing resizes, work area untouched.
 
 ## The honest wear math
 
-An icon glyph is about 32 pixels wide. If the drift travel is smaller than the glyph, a core of columns stays lit 100% of the time. Travel has to exceed the glyph width before every column gets rest.
+Why 96 pixels total travel? Heres the math that made me pick it. An icon glyph is about 32 pixels wide. Drift less than that and a core of columns stays lit 100% of the time, which kinda defeats the whole point. Travel has to beat the glyph width before every column gets rest.
 
 | Travel | Worst column lit | Worst column rest |
 |---|---|---|
@@ -29,27 +27,27 @@ An icon glyph is about 32 pixels wide. If the drift travel is smaller than the g
 | 96 px (default) | ~34% | ~66% |
 | 128 px | ~25% | ~75% |
 
-The default travel is 96 pixels total, centered (plus or minus 48), with phases drawn in shuffled order so every position in the range is used equally. At the extremes a gap opens on one side and the opposite edge clips into the weather widget or clock. That is exactly why the hover reset exists: move your cursor to the taskbar and the content centers within about a quarter second, fully visible. Move away and the drift resumes.
+Default is 96 total, centered, so plus or minus 48, and the positions are shuffled so every spot in the range gets used equally. At the extremes a gap opens on one side and the other edge clips into the weather or clock a bit. Thats exactly why hover reset exists, mouse near the taskbar and it centers in about a quarter second, fully visible. Move away and drift resumes.
 
-No software can promise no burn-in ever. This removes the sharp static-image mechanism, spreads wear across a wide band, and rests the pixels completely when you are idle. Your panel's own compensation cycles, sensible brightness, and warranty remain the backstop.
+No software can promise no burn in ever. This removes the sharp static image, spreads the wear out, and rests the pixels completely when ur idle. Ur panels own compensation cycles, sensible brightness, and warranty are still the backstop.
 
 ## Features
 
-- **Bridge drift**: content drifts plus or minus 48 pixels by default, one step every 75 seconds, shuffled so wear spreads evenly.
-- **Hover reset**: cursor near the taskbar centers the content immediately. Nothing is clipped while you look at it.
-- **Vertical micro-lift**: content lifts 0 to 2 pixels, randomized, so horizontal edges and icon underlines do not sit on one row.
-- **Idle blackout**: after 300 seconds without input, an opaque black strip covers the taskbar band. Any input, or the pointer approaching the bar, removes it. Never during fullscreen or borderless-fullscreen games and video.
-- **Watchdog**: if Explorer snaps the content back, the Guardian re-applies the drift and logs it. Failures are never silent; everything is logged beside the script.
-- **Tray icon**: Pause, Shift now, and Exit (restores the stock taskbar) from the system tray.
-- **Recovery**: clean exit and pause restore the stock bar. If the process was killed, run with `-Restore`, or simply start it again.
-- **Primary monitor only** by default, so a secondary LCD is untouched. `-AllMonitors` opts in.
+**Bridge drift**: Content drifts plus or minus 48 pixels by default, one step every 75 seconds, shuffled so wear spreads evenly.
+**Hover reset**: Mouse near the taskbar, content snaps to center. Nothing clipped while ur looking at it.
+**Vertical micro lift**: Content lifts 0 to 2 pixels, randomized, so horizontal edges and icon underlines dont sit on one row all day.
+**Idle blackout**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video.
+**Watchdog**: If Explorer snaps the content back, Guardian reapplies the drift and logs it. Failures are never silent, everything logs beside the script.
+**Tray icon**: Pause, Shift now, and Exit (restores stock taskbar) from the system tray.
+**Recovery**: Clean exit and pause restore the stock bar. If the process got killed, run with `-Restore`, or just start it again.
+**Primary monitor only** by default, so a secondary LCD is untouched. `-AllMonitors` opts in.
 
 ## Requirements
 
-- Windows 11 with the stock taskbar, auto-hide **off**.
-- PowerShell 7.7.1 or above (`pwsh`). Windows PowerShell 5.1 is not supported.
-- Pairs well with [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) set to clear, dark mode, moderate SDR brightness, a short screen-off timeout, and your monitor's standby pixel refresh left enabled.
-- Do not run RoundedTB or other taskbar resizers alongside it.
+Windows 11 with the stock taskbar, auto hide **off**.
+PowerShell 7.7.1 or above (`pwsh`). Windows PowerShell 5.1 is not supported, dont use it.
+Pairs well with [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) set to clear, dark mode, moderate SDR brightness, short screen off timeout, and ur monitors standby pixel refresh left enabled.
+Dont run RoundedTB or other taskbar resizers alongside it.
 
 ## Quick start
 
@@ -69,9 +67,9 @@ The test shifts to both extremes, holds the vertical lift, shows the blackout ba
 pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Tools\OLEDTaskbarGuardian\OLEDTaskbarGuardian.ps1
 ```
 
-A shield icon appears in the system tray. Right-click it for Pause, Shift now, and Exit.
+A shield icon shows up in the system tray. Right click it for Pause, Shift now, and Exit.
 
-4. Once you are happy, start it with Windows:
+4. Once ur happy with it, start it with Windows:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -Install
@@ -84,13 +82,13 @@ Remove the startup entry any time with `-Uninstall`. Recover a shifted bar after
 | Option | Default | Meaning |
 |---|---|---|
 | `-TravelPixels` | 96 | Total drift range, centered. 96 means plus or minus 48. |
-| `-VerticalPixels` | 2 | Maximum upward micro-lift in pixels. 0 disables. |
+| `-VerticalPixels` | 2 | Maximum upward micro lift in pixels. 0 disables. |
 | `-ShiftEverySeconds` | 75 | Seconds between drift steps. |
 | `-IdleBlackoutSeconds` | 300 | Idle seconds before the blackout band. 0 disables. |
 | `-AllMonitors` | off | Drift every taskbar, not just the primary. |
 | `-Test` | | Smoke test with visual holds and a failure count. |
-| `-Restore` | | One-shot restore to the stock taskbar. |
-| `-Install` / `-Uninstall` | | Add or remove the start-with-Windows entry. |
+| `-Restore` | | One shot restore to the stock taskbar. |
+| `-Install` / `-Uninstall` | | Add or remove the start with Windows entry. |
 
 Example, gentler drift with a longer blackout delay:
 
@@ -100,14 +98,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -TravelP
 
 ## Notes and limitations
 
-- The taskbar background itself does not move, only the content on it. A clear taskbar over an animated wallpaper, for example with [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) and Wallpaper Engine, keeps those background pixels changing too.
-- Wider elements such as the clock text block span more than the travel range, so some columns under them always have some content. The bright pixels still move as digits change and drift.
-- If anything ever looks wrong, `-Restore` or restarting Explorer returns the stock taskbar. No system files are changed.
+The taskbar background itself doesnt move, only the content on it. Clear taskbar over an animated wallpaper, like [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) plus Wallpaper Engine, keeps those background pixels changing too. Thats how I run it.
+Wider stuff like the clock text block spans more than the travel range, so some columns under it always have some content. Bright pixels still move as digits change and drift tho.
+If anything ever looks wrong, `-Restore` or restarting Explorer brings back the stock taskbar. No system files are changed, ever.
 
 ## License
 
-MIT. Free to use, share, and improve. If it saves your panel, pass it on to another OLED owner.
+MIT. Free to use, share, and improve. If it saves ur panel, pass it on to another OLED owner.
 
 ## Support
 
-OLED Taskbar Guardian is free, and always will be. If it saves your panel and you want to buy me a coffee, you can do that here: [paypal.me/SkiDemLabs](https://www.paypal.me/SkiDemLabs). No pressure, and a star on the repository helps other OLED owners find it just as much.
+Its free and always will be. If it saves ur panel and u wanna buy me a coffee, u can do that here: [paypal.me/SkiDemLabs](https://www.paypal.me/SkiDemLabs). No pressure, a star on the repo helps other OLED ppl find it just as much.
