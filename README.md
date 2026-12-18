@@ -2,6 +2,14 @@
 
 Keep your Windows 11 taskbar visible on an OLED monitor, without burning it in.
 
+## Why I built this
+
+Ok so every OLED guide says auto-hide the taskbar or ur gonna burn it in. I tried auto-hide, I hate it lol. I wanna glance down and see my clock and icons, not go fishing with the mouse every time.
+
+So I built this. One PowerShell script that slides the taskbar content left and right inside the normal bar, snaps back to center when u hover, and blacks the bar out when u walk away. Not gonna promise zero burn in, anyone who promises that is lying. It just stops the exact same sharp image sitting on the same pixels all day.
+
+The rest of this readme is the nerdy stuff, how it works, the math, the options. If u just wanna try it, scroll to Quick start.
+
 The standard advice for OLED owners is to auto-hide the taskbar and suffer. OLED Taskbar Guardian takes a different approach: it slowly drifts the taskbar *content* (weather widget, Start button, icons, system tray, and clock) left and right inside the stock, full-width taskbar, so no icon sits on the same pixels all day. Hover over the taskbar and the content instantly centers itself, so nothing is ever clipped while you are actually looking at it. Walk away, and after 5 minutes idle a black band covers the bar to rest those pixels completely.
 
 ## How it works
