@@ -1,5 +1,9 @@
 # OLED Taskbar Guardian
 
+![Preview](guardian-preview-small.gif)
+
+Preview sped up demo shifting every 5 sec so u can see it, real one shifts every 75 sec and centers on hover. TranslucentTB went solid cuz the recording window was open, normally its clear over the wallpaper.
+
 Keep your Windows 11 taskbar visible on an OLED monitor, without burning it in.
 
 ## Why I built this
