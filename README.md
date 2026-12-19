@@ -1,9 +1,5 @@
 # OLED Taskbar Guardian
 
-![Preview](guardian-preview-small.gif)
-
-Preview sped up demo shifting every 5 sec so u can see it, real one shifts every 75 sec and centers on hover. TranslucentTB went solid cuz the recording window was open, normally its clear over the wallpaper.
-
 Keep your Windows 11 taskbar visible on an OLED monitor, without burning it in.
 
 ## Why I built this
@@ -43,6 +39,7 @@ No software can promise no burn in ever. This removes the sharp static image, sp
 **Idle blackout**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video.
 **Watchdog**: If Explorer snaps the content back, Guardian reapplies the drift and logs it. Failures are never silent, everything logs beside the script.
 **Tray icon**: Pause, Shift now, and Exit (restores stock taskbar) from the system tray.
+**Desktop launcher**: `-CreateDesktopShortcut` puts an OLED Taskbar Guardian icon on ur desktop that runs it with no PowerShell window left open. PowerShell still runs hidden in the background, thats normal, stop Guardian from the tray icon.
 **Recovery**: Clean exit and pause restore the stock bar. If the process got killed, run with `-Restore`, or just start it again.
 **Primary monitor only** by default, so a secondary LCD is untouched. `-AllMonitors` opts in.
 
@@ -65,13 +62,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -Test
 
 The test shifts to both extremes, holds the vertical lift, shows the blackout band for 2 seconds, restores, and reports a failure count. It should end with `Failures: 0`.
 
-3. Run it live:
+3. Make a desktop icon and run it live from there:
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Tools\OLEDTaskbarGuardian\OLEDTaskbarGuardian.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -CreateDesktopShortcut
 ```
 
-A shield icon shows up in the system tray. Right click it for Pause, Shift now, and Exit.
+Then double click the **OLED Taskbar Guardian** icon on ur desktop. No PowerShell window stays open, Windows Terminal likes to ignore hidden window requests so the icon launches it properly hidden. PowerShell still runs in the background, thats how Guardian works, dont kill it in Task Manager. A shield icon shows up in the system tray or tray overflow. Right click it for Pause, Shift now, and Exit.
 
 4. Once ur happy with it, start it with Windows:
 
@@ -92,7 +89,8 @@ Remove the startup entry any time with `-Uninstall`. Recover a shifted bar after
 | `-AllMonitors` | off | Drift every taskbar, not just the primary. |
 | `-Test` | | Smoke test with visual holds and a failure count. |
 | `-Restore` | | One shot restore to the stock taskbar. |
-| `-Install` / `-Uninstall` | | Add or remove the start with Windows entry. |
+| `-CreateDesktopShortcut` | | Put a desktop icon on ur desktop that launches Guardian hidden, no PowerShell window. |
+| `-Install` / `-Uninstall` | | Add or remove the start with Windows entry. Starts hidden too. |
 
 Example, gentler drift with a longer blackout delay:
 
@@ -105,6 +103,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -TravelP
 The taskbar background itself doesnt move, only the content on it. Clear taskbar over an animated wallpaper, like [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) plus Wallpaper Engine, keeps those background pixels changing too. Thats how I run it.
 Wider stuff like the clock text block spans more than the travel range, so some columns under it always have some content. Bright pixels still move as digits change and drift tho.
 If anything ever looks wrong, `-Restore` or restarting Explorer brings back the stock taskbar. No system files are changed, ever.
+Only the primary taskbar drifts by default. A second screen, or a spacedesk screen, keeps its stock taskbar unless u run with `-AllMonitors`. That part is expected, not a bug lol.
+
+## Changelog
+
+**v0.1.2** Dec 19, 2026. Found a dumb bug on day one. After closing a game, the drift could stay stuck in the center while the desktop had focus, because the desktop itself covers the whole monitor and Guardian counted it as a fullscreen app. TranslucentTB clear was innocent the whole time. The desktop and shell windows no longer count as fullscreen, and the log now names the foreground window whenever a covered pause starts or stops, so the next false pause names its culprit instead of leaving us guessing. Tested live Dec 19 with TranslucentTB clear on desktop and after a fullscreen game, spacedesk connect and disconnect, scale and resolution round trips, hidden desktop icon launch, and restart autostart. Desktop icons scattered during scale and resolution changes, then recovered back at 2560 by 1440 and 125 percent. Also new in v0.1.2, `-CreateDesktopShortcut` makes a desktop icon that launches Guardian with no PowerShell window left open, because Windows Terminal was ignoring the hidden window request and leaving a terminal sitting there lol. Start with Windows uses the same hidden launcher now.
 
 ## License
 

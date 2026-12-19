@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 7.7
 <#
   OLED Taskbar Guardian - bridge-drift build (Dec 18 2026)
 
@@ -34,6 +34,7 @@
   Test:    pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -Test
   Run:     pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1
   Recover: ... -Restore     Start with Windows: ... -Install     Remove: ... -Uninstall
+  Desktop icon (no PowerShell window): ... -CreateDesktopShortcut
   Options: -TravelPixels 96  -VerticalPixels 2 (0=off)  -ShiftEverySeconds 75
            -IdleBlackoutSeconds 300 (0=off)  -AllMonitors
 #>
@@ -45,6 +46,7 @@ param(
   [switch]$AllMonitors,
   [switch]$Install,
   [switch]$Uninstall,
+  [switch]$CreateDesktopShortcut,
   [switch]$Restore,
   [switch]$Test
 )
@@ -65,15 +67,52 @@ function Wait-Pump([int]$ms) {
 }
 function Fmt($r) { if ($null -eq $r) { 'null' } else { '({0},{1},{2}x{3})' -f $r.L, $r.T, $r.W, $r.H } }
 
+# Windows Terminal can ignore -WindowStyle Hidden and leave a visible PowerShell
+# window open, so launch through a tiny VBS file that starts pwsh with window
+# style 0 (hidden). PowerShell still runs in the background, Guardian lives in
+# the tray, and Exit from the tray menu stops it cleanly.
+function New-HiddenLauncher {
+  $pwshPath = (Get-Process -Id $PID).Path
+  if (-not $pwshPath) { $pwshPath = (Get-Command pwsh.exe -ErrorAction Stop).Source }
+  $scriptDir = Split-Path -Parent $PSCommandPath
+  $launcherPath = Join-Path $scriptDir 'Launch-OLEDTaskbarGuardian.vbs'
+  $guardianArgs = "-ShiftEverySeconds $ShiftEverySeconds -TravelPixels $TravelPixels -VerticalPixels $VerticalPixels -IdleBlackoutSeconds $IdleBlackoutSeconds"
+  if ($AllMonitors) { $guardianArgs += ' -AllMonitors' }
+  $vbs = @"
+Set shell = CreateObject("WScript.Shell")
+shell.Run """$pwshPath"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$PSCommandPath"" $guardianArgs", 0, False
+"@
+  Set-Content -LiteralPath $launcherPath -Value $vbs -Encoding ASCII
+  return $launcherPath
+}
+
+if ($CreateDesktopShortcut) {
+  $launcherPath = New-HiddenLauncher
+  $pwshPath = (Get-Process -Id $PID).Path
+  if (-not $pwshPath) { $pwshPath = (Get-Command pwsh.exe -ErrorAction Stop).Source }
+  $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'OLED Taskbar Guardian.lnk'
+  $wsh = New-Object -ComObject WScript.Shell
+  $shortcut = $wsh.CreateShortcut($shortcutPath)
+  $shortcut.TargetPath = "$env:WINDIR\System32\wscript.exe"
+  $shortcut.Arguments = "`"$launcherPath`""
+  $shortcut.WorkingDirectory = Split-Path -Parent $PSCommandPath
+  $shortcut.IconLocation = "$pwshPath,0"
+  $shortcut.Description = 'Launch OLED Taskbar Guardian hidden'
+  $shortcut.Save()
+  Write-Host "Desktop launcher created: $shortcutPath"
+  Write-Host "Hidden launcher file: $launcherPath"
+  Write-Host 'Double-click the desktop icon to run Guardian with no PowerShell window. PowerShell still runs hidden in the background. Stop Guardian from its tray icon.'
+  exit 0
+}
 if ($Uninstall) {
   Remove-ItemProperty -Path $runKey -Name $RunName -ErrorAction SilentlyContinue
   Write-Host 'Startup entry removed.'; exit 0
 }
 if ($Install) {
-  $cmd = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`" -ShiftEverySeconds $ShiftEverySeconds -TravelPixels $TravelPixels -VerticalPixels $VerticalPixels -IdleBlackoutSeconds $IdleBlackoutSeconds"
-  if ($AllMonitors) { $cmd += ' -AllMonitors' }
+  $launcherPath = New-HiddenLauncher
+  $cmd = "`"$env:WINDIR\System32\wscript.exe`" `"$launcherPath`""
   Set-ItemProperty -Path $runKey -Name $RunName -Value $cmd
-  Write-Host 'Will start with Windows.'; exit 0
+  Write-Host 'Will start with Windows, hidden, no PowerShell window.'; exit 0
 }
 
 Add-Type -TypeDefinition @'
@@ -98,6 +137,7 @@ public static class TBG {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
@@ -141,6 +181,7 @@ $script:exit = $false
 $script:forceShift = $false
 $script:failCount = 0
 $script:resets = 0
+$script:coveredState = @{}
 
 $enumCb = [TBG+EnumProc]{
   param($hw, $lp)
@@ -249,15 +290,50 @@ function Get-IdleSeconds {
 }
 
 function Test-Fullscreen {
+  # QUNS can keep reporting fullscreen after a game closes while focus is
+  # back on the desktop or taskbar. Shell focus is never a fullscreen app,
+  # so it must override QUNS or drift stays held on the desktop view.
+  $fg = [TBG]::GetForegroundWindow()
+  if ($fg -ne [IntPtr]::Zero) {
+    $fgClass = Get-WindowClass $fg
+    if ($fgClass -in @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'XamlExplorerHostIslandWindow')) { return $false }
+  }
   $s = 0
   [void][TBG]::SHQueryUserNotificationState([ref]$s)
   return ($s -eq 2 -or $s -eq 3 -or $s -eq 4)  # busy / D3D fullscreen / presentation
+}
+
+function Get-WindowClass([IntPtr]$h) {
+  $sb = New-Object System.Text.StringBuilder 128
+  [void][TBG]::GetClassNameW($h, $sb, 128)
+  return $sb.ToString()
+}
+
+# Names the foreground window for the covered-pause log line, so a false
+# pause identifies its culprit instead of staying a guess.
+function Get-ForegroundInfo {
+  $fg = [TBG]::GetForegroundWindow()
+  if ($fg -eq [IntPtr]::Zero) { return 'class=(none) process=(none)' }
+  $procName = '(unknown)'
+  try {
+    $pidValue = [uint32]0
+    [void][TBG]::GetWindowThreadProcessId($fg, [ref]$pidValue)
+    if ($pidValue -gt 0) { $procName = (Get-Process -Id $pidValue -ErrorAction Stop).ProcessName }
+  } catch {}
+  return ('class={0} process={1}' -f (Get-WindowClass $fg), $procName)
 }
 
 function Test-ForegroundCovers([IntPtr]$tray) {
   # Catches borderless fullscreen games/video that QUNS may miss.
   $fg = [TBG]::GetForegroundWindow()
   if ($fg -eq [IntPtr]::Zero) { return $false }
+  # The desktop itself (Progman / WorkerW) covers the whole monitor by
+  # definition. Counting it as fullscreen paused the drift whenever the
+  # desktop had focus, for example right after closing a game, and the
+  # bridge then stayed centered while TranslucentTB was clear. Shell
+  # windows are never a fullscreen app, so they never count as covering.
+  $fgClass = Get-WindowClass $fg
+  if ($fgClass -in @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')) { return $false }
   $fr = Get-Rect $fg
   $m = New-Object 'TBG+MONITORINFO'; $m.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'TBG+MONITORINFO')
   [void][TBG]::GetMonitorInfoW([TBG]::MonitorFromWindow($tray, 2), [ref]$m)
@@ -380,6 +456,18 @@ try {
       $key = $tray.ToString()
       $alive[$key] = $true
       $covered = $fs -or (Test-ForegroundCovers $tray)
+      # Log covered-pause transitions only, with the foreground window
+      # named, so the next false pause is identified in the log.
+      if (-not $script:coveredState.ContainsKey($key) -or $script:coveredState[$key] -ne $covered) {
+        if ($script:coveredState.ContainsKey($key)) {
+          if ($covered) {
+            Write-Log ("Covered pause on: fullscreen={0} foreground {1}. Drift held." -f $fs, (Get-ForegroundInfo))
+          } else {
+            Write-Log ("Covered pause off: foreground {0}. Drift resumed." -f (Get-ForegroundInfo))
+          }
+        }
+        $script:coveredState[$key] = $covered
+      }
 
       if (-not $script:paused -and -not $covered) {
         # Hover reset: cursor near the bar centers the content so nothing is
