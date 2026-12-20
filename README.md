@@ -36,8 +36,8 @@ No software can promise no burn in ever. This removes the sharp static image, sp
 **Bridge drift**: Content drifts plus or minus 48 pixels by default, one step every 75 seconds, shuffled so wear spreads evenly.
 **Hover reset**: Mouse near the taskbar, content snaps to center. Nothing clipped while ur looking at it.
 **Vertical micro lift**: Content lifts 0 to 2 pixels, randomized, so horizontal edges and icon underlines dont sit on one row all day.
-**Idle blackout**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video.
-**Watchdog**: If Explorer snaps the content back, Guardian reapplies the drift and logs it. Failures are never silent, everything logs beside the script.
+**Idle blackout**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video. Maximized windows still drift and blackout, since the taskbar stays visible there.
+**Watchdog**: If Explorer snaps the content back, Guardian reapplies the drift and logs it. One bad loop iteration is logged with its line number and survives. Failures are never silent, everything logs beside the script.
 **Tray icon**: Pause, Shift now, and Exit (restores stock taskbar) from the system tray.
 **Desktop launcher**: `-CreateDesktopShortcut` puts an OLED Taskbar Guardian icon on ur desktop that runs it with no PowerShell window left open. PowerShell still runs hidden in the background, thats normal, stop Guardian from the tray icon.
 **Recovery**: Clean exit and pause restore the stock bar. If the process got killed, run with `-Restore`, or just start it again.

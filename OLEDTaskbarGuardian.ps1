@@ -1,6 +1,22 @@
 #Requires -Version 7.7
 <#
-  OLED Taskbar Guardian - bridge-drift build (Dec 18 2026)
+  OLED Taskbar Guardian - bridge-drift build v0.2.0 final test (Dec 20 2026)
+  v0.2.0: final consolidation. Maximized windows drift, fullscreen geometry gate,
+  layered click-through blackout, cursor baseline decoupled, dead code removed.
+  v0.1.10: fullscreen requires foreground rect covering full monitor; maximized windows drift.
+  v0.1.9: one bad loop iteration is logged with its line number and survives (20 in a row = exit + restore).
+  v0.1.8: fix prevEff local variable overwriting script hashtable in main loop scope.
+  v0.1.7: final audit fixes: explicit blackout placement, hover-safe bridge-missing path,
+  resume/unlock events reset activity, log rotation, shared shell class list.
+  v0.1.6: PP v0.1.5 fixes: hide blackout when bridge missing, unregister loop.
+  v0.1.5: Qwen Response 1 + PP v0.1.4 fixes: IsWindowVisible, shell parity,
+  event filter, BEAT log, DISAGREE margin, alive-before-bridge, key privacy.
+  v0.1.4: PP/Qwen audit fixes on v0.1.3 sleep/resume idle fix.
+  v0.1.3: sleep/resume idle fix. GetLastInputInfo can report stale idle after
+  sleep in the long-running hidden process (reproduced Dec 19 and Dec 20:
+  blackout toggling during active use). Blackout now also requires Guardian's
+  own activity timer (cursor move, foreground change, key down) to exceed the
+  threshold, and a loop gap over 15s (sleep/resume) resets that timer.
 
   PROVEN MECHANISM (Windows 11 26H2, build 26300): the live taskbar renderer is the
   direct child window "Windows.UI.Composition.DesktopWindowContentBridge" of
@@ -21,8 +37,8 @@
   top padding rows of the bridge are clipped by the parent; icon glyphs sit lower and
   are not clipped at typical scaling. -Test holds the lift extreme so you can confirm.
 
-  HONEST WEAR MATH: travel 32 rests nearly every column of a ~32px icon; travel 48
-  (default) gives every column at least ~1/3 off-time. Drift spreads wear; it does not
+  HONEST WEAR MATH: travel 96 default (+/-48) rests nearly every column of a
+  ~32px icon for a large share of each cycle. Drift spreads wear; it does not
   make pixels immortal. NO SOFTWARE CAN PROMISE NO BURN-IN EVER. This removes the
   static-image mechanism and rests pixels when idle; the panel's own CPC + pixel
   refresh and the warranty are the backstop.
@@ -59,7 +75,13 @@ $BRIDGE_CLASS = 'Windows.UI.Composition.DesktopWindowContentBridge'
 function Write-Log([string]$msg) {
   $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
   Write-Host $line
-  try { Add-Content -Path $LogPath -Value $line -Encoding UTF8 } catch {}
+  try {
+    $script:logWrites++
+    if (($script:logWrites % 200) -eq 1 -and (Test-Path -LiteralPath $LogPath) -and ((Get-Item -LiteralPath $LogPath).Length -gt 1048576)) {
+      Move-Item -LiteralPath $LogPath -Destination ($LogPath + '.old') -Force
+    }
+    Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
+  } catch {}
 }
 function Wait-Pump([int]$ms) {
   $n = [Math]::Max(1, [int]($ms / 100))
@@ -82,7 +104,8 @@ function New-HiddenLauncher {
 Set shell = CreateObject("WScript.Shell")
 shell.Run """$pwshPath"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$PSCommandPath"" $guardianArgs", 0, False
 "@
-  Set-Content -LiteralPath $launcherPath -Value $vbs -Encoding ASCII
+  $vbsEnc = if ($vbs -match '[^\x00-\x7F]') { 'Unicode' } else { 'ASCII' }
+  Set-Content -LiteralPath $launcherPath -Value $vbs -Encoding $vbsEnc
   return $launcherPath
 }
 
@@ -134,7 +157,12 @@ public static class TBG {
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
   [DllImport("user32.dll")] public static extern bool GetMonitorInfoW(IntPtr mon, ref MONITORINFO mi);
-  [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool GetLastInputInfo(ref LASTINPUTINFO lii);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint crKey, byte bAlpha, uint dwFlags);
+  public static int FirstKeyDown() { for (int vk = 0x01; vk <= 0xFE; vk++) if ((GetAsyncKeyState(vk) & 0x8000) != 0) return vk; return 0; }
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -162,8 +190,10 @@ function New-BlackoutForm {
   $f.BackColor = [System.Drawing.Color]::Black
   $f.TopMost = $true
   $ex = [TBG]::GetWindowLongPtr($f.Handle, -20)
-  $newEx = [IntPtr]($ex.ToInt64() -bor 0x00000020 -bor 0x08000000 -bor 0x00000080)
+  $newEx = [IntPtr]($ex.ToInt64() -bor 0x00000020 -bor 0x08000000 -bor 0x00000080 -bor 0x00080000)
   [void][TBG]::SetWindowLongPtr($f.Handle, -20, $newEx)
+  [void][TBG]::SetLayeredWindowAttributes($f.Handle, 0, 255, 0x2)
+  [void][TBG]::SetWindowPos($f.Handle, [IntPtr]::Zero, 0, 0, 0, 0, (0x1 -bor 0x2 -bor 0x4 -bor 0x10 -bor 0x20))
   return $f
 }
 
@@ -173,7 +203,7 @@ try {
 } catch { try { [void][TBG]::SetProcessDPIAware() } catch {} }
 
 $SWP_DRIFT = 0x1 -bor 0x4 -bor 0x10 -bor 0x200   # NOSIZE|NOZORDER|NOACTIVATE|NOOWNERZORDER (synchronous)
-$SWP_TOP   = 0x1 -bor 0x2 -bor 0x10              # NOMOVE|NOSIZE|NOACTIVATE
+$script:ShellClasses = @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'XamlExplorerHostIslandWindow', 'XamlExplorerHostIslandWindow_WASDK')
 $script:enumList = $null
 $script:forms = @{}
 $script:paused = $false
@@ -241,9 +271,8 @@ function Get-BridgeForTray([IntPtr]$tray) {
     $r = Get-Rect $h
     if ($null -ne $r -and $r.W -eq $tr.W -and $r.H -eq $tr.H) { return $h }
   }
-  foreach ($h in $script:bridgeCandidates) {
-    if ([TBG]::GetParent($h) -eq $tray) { return $h }
-  }
+  # No exact-size bridge this tick (scale/resolution transition): skip rather
+  # than drift a partial helper bridge.
   return [IntPtr]::Zero
 }
 
@@ -252,7 +281,7 @@ function Set-Bridge([IntPtr]$bridge, [int]$x, [int]$y, [int]$w, [int]$h, [switch
   if (-not $ok) {
     $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
     $script:failCount++
-    Write-Log ("FAIL SetWindowPos bridge={0} target=({1},{2}) win32err={3} fail#{4}" -f $bridge, $x, $y, $err, $script:failCount)
+    if ($Verify -or $script:failCount -le 5 -or ($script:failCount % 100) -eq 0) { Write-Log ("FAIL SetWindowPos bridge={0} target=({1},{2}) win32err={3} fail#{4}" -f $bridge, $x, $y, $err, $script:failCount) }
     return $false
   }
   if ($Verify) {
@@ -270,25 +299,28 @@ function Set-Bridge([IntPtr]$bridge, [int]$x, [int]$y, [int]$w, [int]$h, [switch
 
 function Restore-All {
   foreach ($tray in (Get-TrayWindows)) {
-    $bridge = Get-BridgeForTray $tray
-    if ($bridge -eq [IntPtr]::Zero) { continue }
-    $tr = Get-Rect $tray
-    if ($tr) { [void](Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify) }
+    try {
+      $bridge = Get-BridgeForTray $tray
+      if ($bridge -eq [IntPtr]::Zero) { Write-Log ("Restore-All: no exact-size bridge for tray {0}; skipped." -f $tray); continue }
+      $tr = Get-Rect $tray
+      if ($tr) { [void](Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify) }
+    } catch { Write-Log ("Restore-All tray {0} failed: {1}" -f $tray, $_.Exception.Message) }
   }
-  foreach ($k in @($script:forms.Keys)) { if ($script:forms[$k].Visible) { $script:forms[$k].Hide() } }
+  foreach ($k in @($script:forms.Keys)) { try { if ([TBG]::IsWindowVisible($script:forms[$k].Handle)) { [void][TBG]::ShowWindow($script:forms[$k].Handle, 0) } } catch {} }
 }
 
-function Get-IdleSeconds {
+function Get-IdleDetail {
   $lii = New-Object 'TBG+LASTINPUTINFO'
   $lii.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'TBG+LASTINPUTINFO')
-  if (-not [TBG]::GetLastInputInfo([ref]$lii)) { return 0 }
+  if (-not [TBG]::GetLastInputInfo([ref]$lii)) { return @{ Idle = 0; DwTime = 0; Tick = 0; Ok = $false; Err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error() } }
+  # Fail safe: dwTime 0 means no valid last-input stamp. Never blackout on it.
+  if ($lii.dwTime -eq 0) { return @{ Idle = 0; DwTime = 0; Tick = 0; Ok = $false; Err = 0 } }
   $tick = [int64][Environment]::TickCount
   if ($tick -lt 0) { $tick += 4294967296 }
   $diff = $tick - [int64]$lii.dwTime
   if ($diff -lt 0) { $diff += 4294967296 }
-  return [int]($diff / 1000)
+  return @{ Idle = [int][Math]::Floor($diff / 1000); DwTime = [int64]$lii.dwTime; Tick = $tick; Ok = $true; Err = 0 }
 }
-
 function Test-Fullscreen {
   # QUNS can keep reporting fullscreen after a game closes while focus is
   # back on the desktop or taskbar. Shell focus is never a fullscreen app,
@@ -296,11 +328,20 @@ function Test-Fullscreen {
   $fg = [TBG]::GetForegroundWindow()
   if ($fg -ne [IntPtr]::Zero) {
     $fgClass = Get-WindowClass $fg
-    if ($fgClass -in @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'XamlExplorerHostIslandWindow')) { return $false }
+    if ($fgClass -in $script:ShellClasses) { return $false }
   }
   $s = 0
   [void][TBG]::SHQueryUserNotificationState([ref]$s)
-  return ($s -eq 2 -or $s -eq 3 -or $s -eq 4)  # busy / D3D fullscreen / presentation
+  if (-not ($s -eq 2 -or $s -eq 3 -or $s -eq 4)) { return $false }  # busy / D3D fullscreen / presentation
+  # QUNS busy also fires for maximized windows where taskbar stays visible.
+  # Only count fullscreen when foreground rect covers the full monitor,
+  # including taskbar area. Maximized rect ends at work-area bottom.
+  if ($fg -eq [IntPtr]::Zero) { return $true }
+  $fr = Get-Rect $fg
+  if ($null -eq $fr) { return $true }
+  $m = New-Object 'TBG+MONITORINFO'; $m.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'TBG+MONITORINFO')
+  [void][TBG]::GetMonitorInfoW([TBG]::MonitorFromWindow($fg, 2), [ref]$m)
+  return ($fr.L -le $m.rcMonitor.L -and $fr.T -le $m.rcMonitor.T -and ($fr.L + $fr.W) -ge $m.rcMonitor.R -and ($fr.T + $fr.H) -ge $m.rcMonitor.B)
 }
 
 function Get-WindowClass([IntPtr]$h) {
@@ -333,7 +374,7 @@ function Test-ForegroundCovers([IntPtr]$tray) {
   # bridge then stayed centered while TranslucentTB was clear. Shell
   # windows are never a fullscreen app, so they never count as covering.
   $fgClass = Get-WindowClass $fg
-  if ($fgClass -in @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')) { return $false }
+  if ($fgClass -in $script:ShellClasses) { return $false }
   $fr = Get-Rect $fg
   $m = New-Object 'TBG+MONITORINFO'; $m.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'TBG+MONITORINFO')
   [void][TBG]::GetMonitorInfoW([TBG]::MonitorFromWindow($tray, 2), [ref]$m)
@@ -392,12 +433,12 @@ if ($Test) {
     [void](Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify)
 
     $f = New-BlackoutForm
-    $f.Bounds = New-Object System.Drawing.Rectangle($tr.L, $tr.T, $tr.W, $tr.H)
-    $f.Show()
-    [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), 0, 0, 0, 0, $SWP_TOP)
+    [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), $tr.L, $tr.T, $tr.W, $tr.H, 0x10)
+    [void][TBG]::ShowWindow($f.Handle, 4)
+    [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), $tr.L, $tr.T, $tr.W, $tr.H, 0x10)
     Write-Log '  blackout strip shown for 2s - you should see a solid black band over the taskbar.'
     Wait-Pump 2000
-    $f.Hide(); $f.Dispose()
+    [void][TBG]::ShowWindow($f.Handle, 0); $f.Dispose()
 
     $okR = Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify
     Write-Log ("  restore to (0,0): {0}" -f $(if ($okR) { 'OK, stock content back' } else { 'FAILED - run -Restore or restart Explorer' }))
@@ -430,6 +471,9 @@ $miShift.add_Click({ $script:forceShift = $true })
 $miExit.add_Click({ $script:exit = $true })
 $ni.add_DoubleClick({ $script:forceShift = $true })
 $ni.Visible = $true
+$runVal = try { (Get-ItemProperty -Path $runKey -Name $RunName -ErrorAction Stop).$RunName } catch { '(none)' }
+Write-Log ("ARGS v0.2.0 ShiftEvery={0} Travel={1} Vertical={2} Idle={3} AllMon={4} Session={5} PID={6} Script={7} Run=[{8}]" -f $ShiftEverySeconds, $TravelPixels, $VerticalPixels, $IdleBlackoutSeconds, $AllMonitors.IsPresent, [System.Diagnostics.Process]::GetCurrentProcess().SessionId, $PID, $PSCommandPath, $runVal)
+Write-Log ("CMDLINE {0}" -f [Environment]::CommandLine)
 Write-Log ("Started bridge drift. Travel={0} (+/-{1}) Vertical={2} ShiftEvery={3}s IdleBlackout={4}s AllMonitors={5}" -f $TravelPixels, $half, $VerticalPixels, $ShiftEverySeconds, $IdleBlackoutSeconds, $AllMonitors.IsPresent)
 
 # ---- main loop ------------------------------------------------------------
@@ -439,23 +483,103 @@ $seqIdx = 0
 $phase = 0
 $lift = 0
 $lastShift = [DateTime]::UtcNow
+$script:lastActivityUtc = [DateTime]::UtcNow
+$script:lastLoopUtc = [DateTime]::UtcNow
+$script:lastCursorX = $null
+$script:lastCursorY = $null
+$script:lastForeground = [IntPtr]::Zero
+$script:prevEff = @{}
+$script:lastDw = 0
+$script:lastReason = 'start'
+$script:lastDisagree = [DateTime]::MinValue
+$script:lastBeat = [DateTime]::UtcNow
+$script:lastNoBridge = [DateTime]::MinValue
+$script:lastIdleOk = $true
+if ($IdleBlackoutSeconds -gt 0 -and $IdleBlackoutSeconds -lt 60) {
+  Write-Log ("WARNING IdleBlackoutSeconds={0} is below 60. Short thresholds blackout during normal reading pauses." -f $IdleBlackoutSeconds)
+}
 
+try { Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName PowerModeChanged -SourceIdentifier GuardianPM | Out-Null } catch { Write-Log ("PowerModeChanged register failed: {0}" -f $_.Exception.Message) }
+try { Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier GuardianSS | Out-Null } catch { Write-Log ("SessionSwitch register failed: {0}" -f $_.Exception.Message) }
 try {
   while (-not $script:exit) {
+    try {
     [System.Windows.Forms.Application]::DoEvents()
     $now = [DateTime]::UtcNow
     $fs = Test-Fullscreen
-    $idle = Get-IdleSeconds
-    $blackoutBase = ($IdleBlackoutSeconds -gt 0) -and ($idle -ge $IdleBlackoutSeconds) -and (-not $fs) -and (-not $script:paused)
+    $idleDetail = Get-IdleDetail
+    $idle = $idleDetail.Idle
+    # Sleep/resume: loop normally ticks every ~250ms. A long gap means the
+    # machine slept or the process was frozen. Reset own activity timer so
+    # stale idle data cannot blackout the bar right after wake.
+    $loopGap = ($now - $script:lastLoopUtc).TotalSeconds
+    if ($loopGap -lt 0) { $loopGap = 999 }
+    $reason = $null
+    if ($loopGap -gt 15) {
+      $reason = 'resume'
+      Write-Log ("Resume detected: loop gap {0:N0}s, reported idle {1}s. Activity timer reset, blackout suppressed until {2}s of real inactivity." -f $loopGap, $idle, $IdleBlackoutSeconds)
+    }
+    $script:lastLoopUtc = $now
+    foreach ($e in @(Get-Event -SourceIdentifier 'Guardian*' -ErrorAction SilentlyContinue)) {
+      try {
+        $evMode = [string]$e.SourceEventArgs.Mode; $evReason = [string]$e.SourceEventArgs.Reason
+        Write-Log ("EVENT {0} mode={1} reason={2}" -f $e.SourceIdentifier, $evMode, $evReason)
+        if ($evMode -eq 'Resume' -or $evReason -in @('SessionUnlock', 'SessionLogon', 'ConsoleConnect', 'RemoteConnect')) { $reason = 'event' }
+      } catch {}
+      Remove-Event -EventIdentifier $e.EventIdentifier -ErrorAction SilentlyContinue
+    }
+    if ($idleDetail.Ok -ne $script:lastIdleOk) {
+      $script:lastIdleOk = $idleDetail.Ok
+      Write-Log ("Idle API ok={0} err={1} dwTime={2}" -f $idleDetail.Ok, $idleDetail.Err, $idleDetail.DwTime)
+    }
+    # Own activity signals, independent of GetLastInputInfo.
+    $cursorPt = New-Object 'TBG+POINT'
+    if ([TBG]::GetCursorPos([ref]$cursorPt)) {
+      $cursorMoved = ($null -ne $script:lastCursorX -and ([Math]::Abs($cursorPt.X - $script:lastCursorX) + [Math]::Abs($cursorPt.Y - $script:lastCursorY)) -ge 3)
+      if ($cursorMoved) { $reason = 'cursor'; $script:lastCursorX = $cursorPt.X; $script:lastCursorY = $cursorPt.Y }
+      elseif ($null -eq $script:lastCursorX) { $script:lastCursorX = $cursorPt.X; $script:lastCursorY = $cursorPt.Y }
+    }
+    $fgNow = [TBG]::GetForegroundWindow()
+    $ownFg = $false
+    foreach ($ff in $script:forms.Values) { try { if ($ff.IsHandleCreated -and $ff.Handle -eq $fgNow) { $ownFg = $true } } catch {} }
+    if (-not $ownFg) {
+      if ($fgNow -ne $script:lastForeground) { $reason = 'foreground' }
+      $script:lastForeground = $fgNow
+    }
+    $vk = [TBG]::FirstKeyDown()
+    if ($vk -ne 0) { $reason = 'key' }
+    if ($idleDetail.Ok -and $idleDetail.DwTime -ne $script:lastDw) { $reason = 'dwTime' }
+    if ($idleDetail.Ok) { $script:lastDw = $idleDetail.DwTime }
+    if ($reason) { $script:lastActivityUtc = $now; $script:lastReason = $reason }
+    if ($idleDetail.Ok -and $idle -le 2) {
+      $cand = $now.AddSeconds(-$idle)
+      if ($cand -gt $script:lastActivityUtc) { $script:lastActivityUtc = $cand; if (-not $reason) { $script:lastReason = 'reportedIdle' } }
+    }
+    $ownIdle = [Math]::Max(0, [int][Math]::Floor(($now - $script:lastActivityUtc).TotalSeconds))
+    $blackoutBase = ($IdleBlackoutSeconds -gt 0) -and ($idle -ge $IdleBlackoutSeconds) -and ($ownIdle -ge $IdleBlackoutSeconds) -and (-not $fs) -and (-not $script:paused)
+    if ($IdleBlackoutSeconds -gt 0 -and $idle -ge ($IdleBlackoutSeconds + 3) -and $ownIdle -lt $IdleBlackoutSeconds -and ($now - $script:lastDisagree).TotalSeconds -ge 10) {
+      $script:lastDisagree = $now
+      Write-Log ("DISAGREE reportedIdle={0}s ownIdle={1}s lastReason={2} dwTime={3} tick={4} tick64={5} ok={6} fg=[{7}]" -f $idle, $ownIdle, $script:lastReason, $idleDetail.DwTime, $idleDetail.Tick, [Environment]::TickCount64, $idleDetail.Ok, (Get-ForegroundInfo))
+    }
+    if (($now - $script:lastBeat).TotalSeconds -ge 60) {
+      $script:lastBeat = $now
+      Write-Log ("BEAT reportedIdle={0}s ownIdle={1}s dwTime={2} tick={3} tick64={4} ok={5} fs={6} lastReason={7}" -f $idle, $ownIdle, $idleDetail.DwTime, $idleDetail.Tick, [Environment]::TickCount64, $idleDetail.Ok, $fs, $script:lastReason)
+    }
     $alive = @{}
     foreach ($tray in (Get-TrayWindows)) {
-      $bridge = Get-BridgeForTray $tray
-      if ($bridge -eq [IntPtr]::Zero) { continue }
-      $tr = Get-Rect $tray
-      if ($null -eq $tr) { continue }
       $key = $tray.ToString()
       $alive[$key] = $true
+      $bridge = Get-BridgeForTray $tray
+      $tr = Get-Rect $tray
+      if ($bridge -eq [IntPtr]::Zero -or $null -eq $tr) {
+        if ((-not $blackoutBase -or (Test-CursorNear $tray)) -and $script:forms.ContainsKey($key) -and [TBG]::IsWindowVisible($script:forms[$key].Handle)) {
+          [void][TBG]::ShowWindow($script:forms[$key].Handle, 0); Write-Log 'Blackout off (bridge missing).'
+        }
+        if (($now - $script:lastNoBridge).TotalSeconds -ge 30) { $script:lastNoBridge = $now; Write-Log ("No exact-size bridge for tray {0}; drift skipped." -f $key) }
+        continue
+      }
       $covered = $fs -or (Test-ForegroundCovers $tray)
+      if ($covered -or $script:paused) { $script:prevEff.Remove($key) }
       # Log covered-pause transitions only, with the foreground window
       # named, so the next false pause is identified in the log.
       if (-not $script:coveredState.ContainsKey($key) -or $script:coveredState[$key] -ne $covered) {
@@ -478,7 +602,8 @@ try {
         $rr = Get-RelRect $bridge
         if ($null -ne $rr -and ($rr.L -ne $effPhase -or $rr.T -ne (-$effLift))) {
           # Genuine Explorer snap-back: bridge back at origin while we run an offset.
-          if (-not $hover -and $rr.L -eq 0 -and $rr.T -eq 0 -and ($phase -ne 0 -or $lift -ne 0)) {
+          $prevEffEntry = $script:prevEff[$key]
+          if (-not $hover -and $rr.L -eq 0 -and $rr.T -eq 0 -and $prevEffEntry -and ($prevEffEntry.P -ne 0 -or $prevEffEntry.L -ne 0)) {
             $script:resets++
             if ($script:resets -eq 1 -or $script:resets % 50 -eq 0) {
               Write-Log ("Explorer snapped bridge back to origin; re-applied (count {0})" -f $script:resets)
@@ -486,16 +611,17 @@ try {
           }
           [void](Set-Bridge $bridge $effPhase (-$effLift) $tr.W $tr.H)
         }
+        $script:prevEff[$key] = @{ P = $effPhase; L = $effLift }
       }
 
       if ($blackoutBase -and -not $covered -and -not (Test-CursorNear $tray)) {
         if (-not $script:forms.ContainsKey($key)) { $script:forms[$key] = New-BlackoutForm }
         $f = $script:forms[$key]
-        $f.Bounds = New-Object System.Drawing.Rectangle($tr.L, $tr.T, $tr.W, $tr.H)
-        if (-not $f.Visible) { $f.Show(); Write-Log 'Blackout on (idle).' }
-        [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), 0, 0, 0, 0, $SWP_TOP)
-      } elseif ($script:forms.ContainsKey($key) -and $script:forms[$key].Visible) {
-        $script:forms[$key].Hide(); Write-Log 'Blackout off.'
+        [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), $tr.L, $tr.T, $tr.W, $tr.H, 0x10)
+        if (-not [TBG]::IsWindowVisible($f.Handle)) { [void][TBG]::ShowWindow($f.Handle, 4); Write-Log ("Blackout on (idle). reportedIdle={0}s ownIdle={1}s dwTime={2} tick={3} ok={4} covered={5} fs={6} lastReason={7} fg=[{8}]" -f $idle, $ownIdle, $idleDetail.DwTime, $idleDetail.Tick, $idleDetail.Ok, $covered, $fs, $script:lastReason, (Get-ForegroundInfo)) }
+        [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), $tr.L, $tr.T, $tr.W, $tr.H, 0x10)
+      } elseif ($script:forms.ContainsKey($key) -and [TBG]::IsWindowVisible($script:forms[$key].Handle)) {
+        [void][TBG]::ShowWindow($script:forms[$key].Handle, 0); Write-Log 'Blackout off.'
       }
     }
 
@@ -508,17 +634,29 @@ try {
       $script:forceShift = $false
     }
     foreach ($k in @($script:forms.Keys)) {
-      if (-not $alive.ContainsKey($k)) { $script:forms[$k].Dispose(); $script:forms.Remove($k) }
+      if (-not $alive.ContainsKey($k)) { try { $script:forms[$k].Dispose() } catch {}; $script:forms.Remove($k) }
     }
     Start-Sleep -Milliseconds 250
+    $script:loopErrors = 0
+    } catch {
+      $script:loopErrors++
+      Write-Log ("Loop iteration error #{0} at line {1}: {2}" -f $script:loopErrors, $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message)
+      if ($script:loopErrors -ge 20) { throw }
+      Start-Sleep -Milliseconds 500
+    }
   }
 }
+catch {
+  Write-Log ("FATAL loop error at line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_)
+  throw
+}
 finally {
-  foreach ($k in @($script:forms.Keys)) { $script:forms[$k].Dispose() }
+  foreach ($k in @($script:forms.Keys)) { try { $script:forms[$k].Dispose() } catch {} }
   $script:forms.Clear()
-  $ni.Visible = $false
-  $ni.Dispose()
-  Restore-All
+  foreach ($eid in 'GuardianPM','GuardianSS') { try { Unregister-Event -SourceIdentifier $eid -ErrorAction SilentlyContinue } catch {} }
+  try { $ni.Visible = $false } catch {}
+  try { $ni.Dispose() } catch {}
+  try { Restore-All } catch { Write-Log ("Restore-All failed on exit: {0}" -f $_.Exception.Message) }
   Write-Log ("Exited cleanly. Failures this run: {0}. Explorer snap-backs re-applied: {1}" -f $script:failCount, $script:resets)
-  $mutex.ReleaseMutex()
+  try { $mutex.ReleaseMutex() } catch {}
 }
