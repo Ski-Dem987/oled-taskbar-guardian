@@ -1,6 +1,11 @@
 #Requires -Version 7.7
 <#
-  OLED Taskbar Guardian - bridge-drift build v0.2.0 final test (Dec 20 2026)
+  OLED Taskbar Guardian - bridge-drift build v0.3.0 (Dec 22 2026)
+  v0.3.0: Clear idle mode added. Blackout stays the default. Clear parks the
+  bridge content out of the bar at idle so a clear taskbar over an animated
+  wallpaper shows through with no black band. First-park verify guard for
+  top and side taskbars: if the first Clear park cannot be verified hidden,
+  that tray falls back to Blackout for the rest of the run and logs it.
   v0.2.0: final consolidation. Maximized windows drift, fullscreen geometry gate,
   layered click-through blackout, cursor baseline decoupled, dead code removed.
   v0.1.10: fullscreen requires foreground rect covering full monitor; maximized windows drift.
@@ -52,13 +57,27 @@
   Recover: ... -Restore     Start with Windows: ... -Install     Remove: ... -Uninstall
   Desktop icon (no PowerShell window): ... -CreateDesktopShortcut
   Options: -TravelPixels 96  -VerticalPixels 2 (0=off)  -ShiftEverySeconds 75
-           -IdleBlackoutSeconds 300 (0=off)  -AllMonitors
+           -IdleBlackoutSeconds 300 (0=off)  -IdleMode Blackout|Clear  -AllMonitors
+
+  IDLE MODES: Blackout (default) covers the bar with a solid black strip.
+  Clear is for TranslucentTB clear over an animated wallpaper: instead of
+  covering the bar, the bridge content is moved one full bar-height down,
+  out of the parent clip, so the clear parent and moving wallpaper show
+  through with no icons, clock, or black band. Hover restores the content
+  centered. Clear relies on the wallpaper actually moving; if the wallpaper
+  has static bright elements in the bar rows, Blackout is the safer mode.
+  Clear parks one bar-height down. Bottom taskbars are the proven case.
+  On a top or side taskbar the first park is verified before it is trusted:
+  the bridge must read back at the parked position and clear of the tray
+  rect, or that tray falls back to Blackout for the rest of the run.
 #>
 param(
   [int]$ShiftEverySeconds = 75,
   [int]$TravelPixels = 96,
   [int]$VerticalPixels = 2,
   [int]$IdleBlackoutSeconds = 300,
+  [ValidateSet('Blackout','Clear')]
+  [string]$IdleMode = 'Blackout',
   [switch]$AllMonitors,
   [switch]$Install,
   [switch]$Uninstall,
@@ -98,7 +117,7 @@ function New-HiddenLauncher {
   if (-not $pwshPath) { $pwshPath = (Get-Command pwsh.exe -ErrorAction Stop).Source }
   $scriptDir = Split-Path -Parent $PSCommandPath
   $launcherPath = Join-Path $scriptDir 'Launch-OLEDTaskbarGuardian.vbs'
-  $guardianArgs = "-ShiftEverySeconds $ShiftEverySeconds -TravelPixels $TravelPixels -VerticalPixels $VerticalPixels -IdleBlackoutSeconds $IdleBlackoutSeconds"
+  $guardianArgs = "-ShiftEverySeconds $ShiftEverySeconds -TravelPixels $TravelPixels -VerticalPixels $VerticalPixels -IdleBlackoutSeconds $IdleBlackoutSeconds -IdleMode $IdleMode"
   if ($AllMonitors) { $guardianArgs += ' -AllMonitors' }
   $vbs = @"
 Set shell = CreateObject("WScript.Shell")
@@ -211,7 +230,11 @@ $script:exit = $false
 $script:forceShift = $false
 $script:failCount = 0
 $script:resets = 0
+$script:parkResets = 0
 $script:coveredState = @{}
+$script:clearIdleState = @{}
+$script:clearVerified = @{}
+$script:clearFallback = @{}
 
 $enumCb = [TBG+EnumProc]{
   param($hw, $lp)
@@ -303,7 +326,11 @@ function Restore-All {
       $bridge = Get-BridgeForTray $tray
       if ($bridge -eq [IntPtr]::Zero) { Write-Log ("Restore-All: no exact-size bridge for tray {0}; skipped." -f $tray); continue }
       $tr = Get-Rect $tray
-      if ($tr) { [void](Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify) }
+      if ($tr) {
+        if (Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify) {
+          $script:clearIdleState.Remove($tray.ToString())
+        }
+      }
     } catch { Write-Log ("Restore-All tray {0} failed: {1}" -f $tray, $_.Exception.Message) }
   }
   foreach ($k in @($script:forms.Keys)) { try { if ([TBG]::IsWindowVisible($script:forms[$k].Handle)) { [void][TBG]::ShowWindow($script:forms[$k].Handle, 0) } } catch {} }
@@ -390,6 +417,18 @@ function Test-CursorNear([IntPtr]$tray) {
   return ($p.X -ge ($r.L - 48) -and $p.X -le ($r.L + $r.W + 48) -and $p.Y -ge ($r.T - 48) -and $p.Y -le ($r.T + $r.H + 48))
 }
 
+# Bottom edge test for the Clear first-park guard. A wide tray whose bottom
+# sits at the monitor bottom is the proven park case. Anything else, top,
+# side, or unknown geometry, must verify its first park before Clear is
+# trusted on that tray. Monitor lookup failure returns false, so the guard
+# runs rather than being skipped.
+function Test-TrayIsBottom([IntPtr]$tray, $tr) {
+  if ($null -eq $tr -or $tr.W -le $tr.H) { return $false }
+  $m = New-Object 'TBG+MONITORINFO'; $m.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'TBG+MONITORINFO')
+  if (-not [TBG]::GetMonitorInfoW([TBG]::MonitorFromWindow($tray, 2), [ref]$m)) { return $false }
+  return (($tr.T + $tr.H) -ge ($m.rcMonitor.B - 2))
+}
+
 $half = [Math]::Max(0, [int]($TravelPixels / 2))
 
 # ---- one-shot recovery (after a killed process) ---------------------------
@@ -440,6 +479,19 @@ if ($Test) {
     Wait-Pump 2000
     [void][TBG]::ShowWindow($f.Handle, 0); $f.Dispose()
 
+    if ($IdleMode -eq 'Clear') {
+      if (-not (Test-TrayIsBottom $tray $tr)) { Write-Log '  clear idle note: top or side taskbar. The live first-park guard will verify this park or fall back to Blackout.' }
+      try {
+        $okC = Set-Bridge $bridge 0 $tr.H $tr.W $tr.H -Verify
+        Write-Log ("  clear idle phase: {0}  WATCH: icons/clock gone, TranslucentTB clear wallpaper showing, no black band" -f $(if ($okC) { 'OK' } else { 'FAILED' }))
+        Wait-Pump 3000
+      } finally {
+        $okCR = Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify
+        Write-Log ("  clear idle restore: {0}" -f $(if ($okCR) { 'content back at (0,0).' } else { 'FAILED - run -Restore or restart Explorer' }))
+      }
+      Wait-Pump 1000
+    }
+
     $okR = Set-Bridge $bridge 0 0 $tr.W $tr.H -Verify
     Write-Log ("  restore to (0,0): {0}" -f $(if ($okR) { 'OK, stock content back' } else { 'FAILED - run -Restore or restart Explorer' }))
   }
@@ -472,9 +524,9 @@ $miExit.add_Click({ $script:exit = $true })
 $ni.add_DoubleClick({ $script:forceShift = $true })
 $ni.Visible = $true
 $runVal = try { (Get-ItemProperty -Path $runKey -Name $RunName -ErrorAction Stop).$RunName } catch { '(none)' }
-Write-Log ("ARGS v0.2.0 ShiftEvery={0} Travel={1} Vertical={2} Idle={3} AllMon={4} Session={5} PID={6} Script={7} Run=[{8}]" -f $ShiftEverySeconds, $TravelPixels, $VerticalPixels, $IdleBlackoutSeconds, $AllMonitors.IsPresent, [System.Diagnostics.Process]::GetCurrentProcess().SessionId, $PID, $PSCommandPath, $runVal)
+Write-Log ("ARGS v0.3.0 ShiftEvery={0} Travel={1} Vertical={2} Idle={3} IdleMode={4} AllMon={5} Session={6} PID={7} Script={8} Run=[{9}]" -f $ShiftEverySeconds, $TravelPixels, $VerticalPixels, $IdleBlackoutSeconds, $IdleMode, $AllMonitors.IsPresent, [System.Diagnostics.Process]::GetCurrentProcess().SessionId, $PID, $PSCommandPath, $runVal)
 Write-Log ("CMDLINE {0}" -f [Environment]::CommandLine)
-Write-Log ("Started bridge drift. Travel={0} (+/-{1}) Vertical={2} ShiftEvery={3}s IdleBlackout={4}s AllMonitors={5}" -f $TravelPixels, $half, $VerticalPixels, $ShiftEverySeconds, $IdleBlackoutSeconds, $AllMonitors.IsPresent)
+Write-Log ("Started bridge drift. Travel={0} (+/-{1}) Vertical={2} ShiftEvery={3}s IdleBlackout={4}s IdleMode={5} AllMonitors={6}" -f $TravelPixels, $half, $VerticalPixels, $ShiftEverySeconds, $IdleBlackoutSeconds, $IdleMode, $AllMonitors.IsPresent)
 
 # ---- main loop ------------------------------------------------------------
 $range = if ($half -ge 1) { (-$half)..$half } else { @(0) }
@@ -496,7 +548,7 @@ $script:lastBeat = [DateTime]::UtcNow
 $script:lastNoBridge = [DateTime]::MinValue
 $script:lastIdleOk = $true
 if ($IdleBlackoutSeconds -gt 0 -and $IdleBlackoutSeconds -lt 60) {
-  Write-Log ("WARNING IdleBlackoutSeconds={0} is below 60. Short thresholds blackout during normal reading pauses." -f $IdleBlackoutSeconds)
+  Write-Log ("WARNING IdleBlackoutSeconds={0} is below 60. Short thresholds trigger the idle mode during normal reading pauses." -f $IdleBlackoutSeconds)
 }
 
 try { Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName PowerModeChanged -SourceIdentifier GuardianPM | Out-Null } catch { Write-Log ("PowerModeChanged register failed: {0}" -f $_.Exception.Message) }
@@ -517,7 +569,7 @@ try {
     $reason = $null
     if ($loopGap -gt 15) {
       $reason = 'resume'
-      Write-Log ("Resume detected: loop gap {0:N0}s, reported idle {1}s. Activity timer reset, blackout suppressed until {2}s of real inactivity." -f $loopGap, $idle, $IdleBlackoutSeconds)
+      Write-Log ("Resume detected: loop gap {0:N0}s, reported idle {1}s. Activity timer reset, idle mode suppressed until {2}s of real inactivity." -f $loopGap, $idle, $IdleBlackoutSeconds)
     }
     $script:lastLoopUtc = $now
     foreach ($e in @(Get-Event -SourceIdentifier 'Guardian*' -ErrorAction SilentlyContinue)) {
@@ -556,7 +608,7 @@ try {
       if ($cand -gt $script:lastActivityUtc) { $script:lastActivityUtc = $cand; if (-not $reason) { $script:lastReason = 'reportedIdle' } }
     }
     $ownIdle = [Math]::Max(0, [int][Math]::Floor(($now - $script:lastActivityUtc).TotalSeconds))
-    $blackoutBase = ($IdleBlackoutSeconds -gt 0) -and ($idle -ge $IdleBlackoutSeconds) -and ($ownIdle -ge $IdleBlackoutSeconds) -and (-not $fs) -and (-not $script:paused)
+    $idleBase = ($IdleBlackoutSeconds -gt 0) -and ($idle -ge $IdleBlackoutSeconds) -and ($ownIdle -ge $IdleBlackoutSeconds) -and (-not $fs) -and (-not $script:paused)
     if ($IdleBlackoutSeconds -gt 0 -and $idle -ge ($IdleBlackoutSeconds + 3) -and $ownIdle -lt $IdleBlackoutSeconds -and ($now - $script:lastDisagree).TotalSeconds -ge 10) {
       $script:lastDisagree = $now
       Write-Log ("DISAGREE reportedIdle={0}s ownIdle={1}s lastReason={2} dwTime={3} tick={4} tick64={5} ok={6} fg=[{7}]" -f $idle, $ownIdle, $script:lastReason, $idleDetail.DwTime, $idleDetail.Tick, [Environment]::TickCount64, $idleDetail.Ok, (Get-ForegroundInfo))
@@ -572,7 +624,7 @@ try {
       $bridge = Get-BridgeForTray $tray
       $tr = Get-Rect $tray
       if ($bridge -eq [IntPtr]::Zero -or $null -eq $tr) {
-        if ((-not $blackoutBase -or (Test-CursorNear $tray)) -and $script:forms.ContainsKey($key) -and [TBG]::IsWindowVisible($script:forms[$key].Handle)) {
+        if ((-not $idleBase -or (Test-CursorNear $tray)) -and $script:forms.ContainsKey($key) -and [TBG]::IsWindowVisible($script:forms[$key].Handle)) {
           [void][TBG]::ShowWindow($script:forms[$key].Handle, 0); Write-Log 'Blackout off (bridge missing).'
         }
         if (($now - $script:lastNoBridge).TotalSeconds -ge 30) { $script:lastNoBridge = $now; Write-Log ("No exact-size bridge for tray {0}; drift skipped." -f $key) }
@@ -593,10 +645,88 @@ try {
         $script:coveredState[$key] = $covered
       }
 
-      if (-not $script:paused -and -not $covered) {
+      # One hover sample per tray per pass, so the Clear decision, the drift
+      # hover reset, and the blackout decision all use the same reading.
+      $hoverNear = Test-CursorNear $tray
+      $trayGeom = '{0},{1},{2}x{3}' -f $tr.L, $tr.T, $tr.W, $tr.H
+      $clearFellBack = $script:clearFallback.ContainsKey($key) -and $script:clearFallback[$key] -eq $trayGeom
+      $wantClear = $idleBase -and ($IdleMode -eq 'Clear') -and (-not $clearFellBack) -and (-not $covered) -and (-not $hoverNear)
+      $wasClearParked = $script:clearIdleState.ContainsKey($key) -and $script:clearIdleState[$key]
+      if ($wantClear) {
+        # Clear idle: park the whole bridge one bar-height below its home
+        # position. The parent clips it, so only the TranslucentTB clear
+        # parent and the animated wallpaper remain in the bar rows. The
+        # position check each pass re-parks it if Explorer moves it.
+        $rr = Get-RelRect $bridge
+        $isParked = ($null -ne $rr -and $rr.L -eq 0 -and $rr.T -eq $tr.H)
+        if (-not $isParked -and $null -ne $rr) {
+          if ($wasClearParked) {
+            $script:parkResets++
+            if ($script:parkResets -eq 1 -or $script:parkResets % 50 -eq 0) {
+              Write-Log ("Explorer moved parked bridge to {0}; re-parked (count {1})" -f (Fmt $rr), $script:parkResets)
+            }
+          }
+          $isParked = [bool](Set-Bridge $bridge 0 $tr.H $tr.W $tr.H)
+        }
+        if ($isParked -and -not ($script:clearVerified.ContainsKey($key) -and $script:clearVerified[$key] -eq $trayGeom)) {
+          if (Test-TrayIsBottom $tray $tr) {
+            $script:clearVerified[$key] = $trayGeom
+          } else {
+            # First-park verify guard, top and side taskbars only. The park
+            # is trusted only if the bridge reads back at the parked spot
+            # and its screen rect no longer overlaps the tray. Anything
+            # else restores the content and falls back to Blackout below.
+            $rrV = Get-RelRect $bridge
+            $brV = Get-Rect $bridge
+            $parkHidden = ($null -ne $rrV -and $rrV.L -eq 0 -and $rrV.T -eq $tr.H -and $rrV.W -eq $tr.W -and $rrV.H -eq $tr.H -and $null -ne $brV -and (($brV.L + $brV.W) -le $tr.L -or $brV.L -ge ($tr.L + $tr.W) -or ($brV.T + $brV.H) -le $tr.T -or $brV.T -ge ($tr.T + $tr.H)))
+            if ($parkHidden) {
+              $script:clearVerified[$key] = $trayGeom
+              Write-Log ("Clear first-park verified on top or side taskbar. tray={0} bridge={1}" -f (Fmt $tr), (Fmt $brV))
+            } else {
+              $script:clearFallback[$key] = $trayGeom
+              $clearFellBack = $true
+              $script:clearIdleState[$key] = $false
+              [void](Set-Bridge $bridge 0 0 $tr.W $tr.H)
+              Write-Log ("Clear first-park verify FAILED on top or side taskbar. tray={0} relative={1} bridge={2}. Falling back to Blackout for this tray." -f (Fmt $tr), (Fmt $rrV), (Fmt $brV))
+              $isParked = $false
+              $wantClear = $false
+            }
+          }
+        }
+        # Parked is not a drift position: drop prevEff so the snap-back
+        # detector never compares against a pre-park offset on unpark.
+        $script:prevEff.Remove($key)
+        if ($isParked -and -not $wasClearParked) {
+          $script:clearIdleState[$key] = $true
+          Write-Log ("Clear idle on (idle). reportedIdle={0}s ownIdle={1}s dwTime={2} tick={3} ok={4} covered={5} fs={6} lastReason={7} fg=[{8}]" -f $idle, $ownIdle, $idleDetail.DwTime, $idleDetail.Tick, $idleDetail.Ok, $covered, $fs, $script:lastReason, (Get-ForegroundInfo))
+        }
+      } elseif ($wasClearParked) {
+        if ($script:paused -or $covered) {
+          # The drift block below is held while paused or covered, so it
+          # cannot unpark the bridge. Restore centered here, or the bridge
+          # would stay parked under a fullscreen app or while paused. On a
+          # failed move the parked flag stays set and the next pass retries.
+          $rrU = Get-RelRect $bridge
+          if ($null -ne $rrU -and $rrU.L -eq 0 -and $rrU.T -eq 0) {
+            Write-Log 'Clear idle off (paused or covered; restored centered).'
+            $script:clearIdleState[$key] = $false
+            $script:prevEff.Remove($key)
+          } else {
+            [void](Set-Bridge $bridge 0 0 $tr.W $tr.H)
+          }
+        } else {
+          Write-Log 'Clear idle off.'
+          $script:clearIdleState[$key] = $false
+          # Fall through to the drift block below, which restores the
+          # centered (hover) or drifted position on this same pass. If that
+          # move fails, its position check retries on the next pass.
+        }
+      }
+
+      if (-not $wantClear -and -not $script:paused -and -not $covered) {
         # Hover reset: cursor near the bar centers the content so nothing is
         # clipped while he is looking at it; moving away resumes the drift.
-        $hover = Test-CursorNear $tray
+        $hover = $hoverNear
         $effPhase = if ($hover) { 0 } else { $phase }
         $effLift = if ($hover) { 0 } else { $lift }
         $rr = Get-RelRect $bridge
@@ -614,7 +744,7 @@ try {
         $script:prevEff[$key] = @{ P = $effPhase; L = $effLift }
       }
 
-      if ($blackoutBase -and -not $covered -and -not (Test-CursorNear $tray)) {
+      if ($idleBase -and (($IdleMode -eq 'Blackout') -or $clearFellBack) -and -not $covered -and (-not $hoverNear)) {
         if (-not $script:forms.ContainsKey($key)) { $script:forms[$key] = New-BlackoutForm }
         $f = $script:forms[$key]
         [void][TBG]::SetWindowPos($f.Handle, [IntPtr](-1), $tr.L, $tr.T, $tr.W, $tr.H, 0x10)
@@ -635,6 +765,15 @@ try {
     }
     foreach ($k in @($script:forms.Keys)) {
       if (-not $alive.ContainsKey($k)) { try { $script:forms[$k].Dispose() } catch {}; $script:forms.Remove($k) }
+    }
+    foreach ($k in @($script:clearIdleState.Keys)) {
+      if (-not $alive.ContainsKey($k)) { $script:clearIdleState.Remove($k) }
+    }
+    foreach ($k in @($script:clearVerified.Keys)) {
+      if (-not $alive.ContainsKey($k)) { $script:clearVerified.Remove($k) }
+    }
+    foreach ($k in @($script:clearFallback.Keys)) {
+      if (-not $alive.ContainsKey($k)) { $script:clearFallback.Remove($k) }
     }
     Start-Sleep -Milliseconds 250
     $script:loopErrors = 0
@@ -657,6 +796,6 @@ finally {
   try { $ni.Visible = $false } catch {}
   try { $ni.Dispose() } catch {}
   try { Restore-All } catch { Write-Log ("Restore-All failed on exit: {0}" -f $_.Exception.Message) }
-  Write-Log ("Exited cleanly. Failures this run: {0}. Explorer snap-backs re-applied: {1}" -f $script:failCount, $script:resets)
+  Write-Log ("Exited cleanly. Failures this run: {0}. Explorer snap-backs re-applied: {1}, parked-bridge moves: {2}" -f $script:failCount, $script:resets, $script:parkResets)
   try { $mutex.ReleaseMutex() } catch {}
 }

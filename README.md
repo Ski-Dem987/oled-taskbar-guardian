@@ -6,7 +6,7 @@ Keep your Windows 11 taskbar visible on an OLED monitor, without burning it in.
 
 Ok so every OLED guide says auto hide the taskbar or ur gonna burn it in. I tried auto hide, I hate it lol. I wanna glance down and see my clock and icons, not go fishing with the mouse every time.
 
-So I built this. One PowerShell script that slides the taskbar content, weather, Start, icons, tray, clock, left and right inside the normal bar, snaps back to center when u hover, and blacks the bar out when u walk away. Not gonna promise zero burn in, anyone who promises that is lying. It just stops the exact same sharp image sitting on the same pixels all day.
+So I built this. One PowerShell script that slides the taskbar content, weather, Start, icons, tray, clock, left and right inside the normal bar, snaps back to center when u hover, and rests the bar when u walk away. By default it blacks the bar out. If u run a clear taskbar over an animated wallpaper, the new Clear mode makes the icons and clock vanish instead, so ur wallpaper just keeps moving through where the bar was. No black band. Not gonna promise zero burn in, anyone who promises that is lying. It just stops the exact same sharp image sitting on the same pixels all day.
 
 The rest of this readme is the nerdy stuff, how it works, the math, the options. If u just wanna try it, scroll to Quick start.
 
@@ -36,7 +36,8 @@ No software can promise no burn in ever. This removes the sharp static image, sp
 **Bridge drift**: Content drifts plus or minus 48 pixels by default, one step every 75 seconds, shuffled so wear spreads evenly.
 **Hover reset**: Mouse near the taskbar, content snaps to center. Nothing clipped while ur looking at it.
 **Vertical micro lift**: Content lifts 0 to 2 pixels, randomized, so horizontal edges and icon underlines dont sit on one row all day.
-**Idle blackout**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video. Maximized windows still drift and blackout, since the taskbar stays visible there.
+**Idle blackout (default)**: After 300 seconds with no input, a black strip covers the taskbar band. Any input, or ur pointer coming near the bar, removes it. Never during fullscreen or borderless games and video. Maximized windows still drift and blackout, since the taskbar stays visible there.
+**Clear idle (new in v0.3.0, opt in)**: Run with `-IdleMode Clear` if u use TranslucentTB set to clear over an animated wallpaper, like Wallpaper Engine. At idle the whole taskbar content parks out of the bar, so only ur moving wallpaper shows. Hover or any input brings it back centered. Blackout is still the default and still the safer pick if ur wallpaper has bright static bits sitting in the taskbar rows. On a top or side taskbar, the first Clear park gets verified before Guardian trusts it, and if that check fails that bar falls back to blackout and logs why.
 **Watchdog**: If Explorer snaps the content back, Guardian reapplies the drift and logs it. One bad loop iteration is logged with its line number and survives. Failures are never silent, everything logs beside the script.
 **Tray icon**: Pause, Shift now, and Exit (restores stock taskbar) from the system tray.
 **Desktop launcher**: `-CreateDesktopShortcut` puts an OLED Taskbar Guardian icon on ur desktop that runs it with no PowerShell window left open. PowerShell still runs hidden in the background, thats normal, stop Guardian from the tray icon.
@@ -60,7 +61,7 @@ cd C:\Tools\OLEDTaskbarGuardian
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -Test
 ```
 
-The test shifts to both extremes, holds the vertical lift, shows the blackout band for 2 seconds, restores, and reports a failure count. It should end with `Failures: 0`.
+The test shifts to both extremes, holds the vertical lift, shows the blackout band for 2 seconds, restores, and reports a failure count. It should end with `Failures: 0`. To see Clear mode in the test too, add `-IdleMode Clear` and watch for the icons and clock to vanish for a few seconds with ur wallpaper showing through, then come back.
 
 3. Make a desktop icon and run it live from there:
 
@@ -85,7 +86,8 @@ Remove the startup entry any time with `-Uninstall`. Recover a shifted bar after
 | `-TravelPixels` | 96 | Total drift range, centered. 96 means plus or minus 48. |
 | `-VerticalPixels` | 2 | Maximum upward micro lift in pixels. 0 disables. |
 | `-ShiftEverySeconds` | 75 | Seconds between drift steps. |
-| `-IdleBlackoutSeconds` | 300 | Idle seconds before the blackout band. 0 disables. |
+| `-IdleBlackoutSeconds` | 300 | Idle seconds before the idle mode kicks in. 0 disables. |
+| `-IdleMode` | Blackout | `Blackout` covers the bar with a black strip at idle. `Clear` parks the content out of the bar instead, for TranslucentTB clear over an animated wallpaper. |
 | `-AllMonitors` | off | Drift every taskbar, not just the primary. |
 | `-Test` | | Smoke test with visual holds and a failure count. |
 | `-Restore` | | One shot restore to the stock taskbar. |
@@ -98,14 +100,27 @@ Example, gentler drift with a longer blackout delay:
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -TravelPixels 64 -IdleBlackoutSeconds 600
 ```
 
+Example, Clear idle with TranslucentTB clear and an animated wallpaper:
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\OLEDTaskbarGuardian.ps1 -IdleMode Clear
+```
+
+Add the same options to `-Install` or `-CreateDesktopShortcut` and the hidden launcher remembers them.
+
 ## Notes and limitations
 
-The taskbar background itself doesnt move, only the content on it. Clear taskbar over an animated wallpaper, like [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) plus Wallpaper Engine, keeps those background pixels changing too. Thats how I run it.
+The taskbar background itself doesnt move, only the content on it. Clear taskbar over an animated wallpaper, like [TranslucentTB](https://github.com/CharlesMilette/TranslucentTB) plus Wallpaper Engine, keeps those background pixels changing too. Thats how I run it, with `-IdleMode Clear` so idle has no black band either. Clear only rests the pixels if ur wallpaper actually moves in the taskbar rows. Static bright wallpaper bits there are exactly what Blackout mode is for.
 Wider stuff like the clock text block spans more than the travel range, so some columns under it always have some content. Bright pixels still move as digits change and drift tho.
 If anything ever looks wrong, `-Restore` or restarting Explorer brings back the stock taskbar. No system files are changed, ever.
 Only the primary taskbar drifts by default. A second screen, or a spacedesk screen, keeps its stock taskbar unless u run with `-AllMonitors`. That part is expected, not a bug lol.
 
 ## Changelog
+
+**v0.3.0** Dec 22, 2026. Clear idle mode is here. If u run TranslucentTB clear over an animated wallpaper, `-IdleMode Clear` parks the taskbar content out of the bar when u go idle, so the wallpaper shows through with no icons, no clock, and no black band. Hover brings it all back centered. Blackout is still the default, nothing changes unless u opt in. Top and side taskbars get a first park check, and if Guardian cant verify the content actually hid, that bar falls back to blackout instead of trusting it. Tested on my rig with Wallpaper Engine showing through, live idle runs, and an overnight sleep and wake. The bar came back with content present and never cleared while I was using the PC.
+
+**v0.2.0** Dec 20, 2026. Big fix release. Fixed the taskbar going black instantly after sleep, maximized windows drift instead of pausing, fullscreen pause checks the window really covers the monitor, one bad loop iteration logs and survives instead of killing Guardian silently, blackout strip is layered and truly click through, log rotation at 1 MB.
+
 
 **v0.1.2** Dec 19, 2026. Found a dumb bug on day one. After closing a game, the drift could stay stuck in the center while the desktop had focus, because the desktop itself covers the whole monitor and Guardian counted it as a fullscreen app. TranslucentTB clear was innocent the whole time. The desktop and shell windows no longer count as fullscreen, and the log now names the foreground window whenever a covered pause starts or stops, so the next false pause names its culprit instead of leaving us guessing. Tested live Dec 19 with TranslucentTB clear on desktop and after a fullscreen game, spacedesk connect and disconnect, scale and resolution round trips, hidden desktop icon launch, and restart autostart. Desktop icons scattered during scale and resolution changes, then recovered back at 2560 by 1440 and 125 percent. Also new in v0.1.2, `-CreateDesktopShortcut` makes a desktop icon that launches Guardian with no PowerShell window left open, because Windows Terminal was ignoring the hidden window request and leaving a terminal sitting there lol. Start with Windows uses the same hidden launcher now.
 
